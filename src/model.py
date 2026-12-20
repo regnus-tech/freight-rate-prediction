@@ -13,6 +13,7 @@ from sklearn.impute import SimpleImputer
 
 from .features import (
     CATEGORICAL,
+    EXCLUDED_FEATURE,
     FEATURES,
     LOAD_FEATURES,
     QUARTER_LEVEL_FEATURES,
@@ -41,7 +42,7 @@ def make_gbm(features: list[str] = FEATURES, constrained: bool = True, **overrid
     if constrained:
         groups = [
             [features.index(f) for f in group if f in features]
-            for group in (LOAD_FEATURES, QUARTER_LEVEL_FEATURES, QUARTER_RAMP_FEATURES)
+            for group in (LOAD_FEATURES + [EXCLUDED_FEATURE], QUARTER_LEVEL_FEATURES, QUARTER_RAMP_FEATURES)
         ]
         groups = [g for g in groups if g]
     return HistGradientBoostingRegressor(

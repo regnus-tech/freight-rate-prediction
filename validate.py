@@ -11,6 +11,9 @@ evaluation uses forward-chaining backtests that copy that shape exactly:
 A second check holds out whole cities (validation.csv has 8 cities never seen in
 training) to confirm the model generalises from coordinates, not city identity.
 
+A third check justifies leaving out quote_signal: its link to distance is unstable
+over time, and walk-forward tests compare the model with and without it.
+
 Writes reports/validation_metrics.json and reports/validation_metrics.md.
 """
 from __future__ import annotations
@@ -21,7 +24,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from src.features import FEATURES, LOAD_FEATURES, add_features, clean, daily_market_context
+from src.features import EXCLUDED_FEATURE, FEATURES, LOAD_FEATURES, add_features, clean, daily_market_context
 from src.model import SEED, flag_label_outliers, make_gbm, make_linear_baseline, metrics
 
 ROOT = Path(__file__).resolve().parent
@@ -33,10 +36,13 @@ FOLDS = {
     "B: train Jan-Jul -> test Aug-Sep": ("2025-08-01", "2025-09-30"),
 }
 
+WITH_EXCLUDED = FEATURES + [EXCLUDED_FEATURE]
+
 CANDIDATES = {
     "Ridge (log-rate), all features": lambda: (make_linear_baseline(FEATURES), FEATURES),
     "GBM, no calendar features": lambda: (make_gbm(LOAD_FEATURES), LOAD_FEATURES),
     "GBM + calendar, unconstrained": lambda: (make_gbm(FEATURES, constrained=False), FEATURES),
+    "GBM + calendar, additive, with quote_signal": lambda: (make_gbm(WITH_EXCLUDED), WITH_EXCLUDED),
     "GBM + calendar, additive (chosen)": lambda: (make_gbm(FEATURES, constrained=True), FEATURES),
 }
 
@@ -97,7 +103,29 @@ def city_holdout(df: pd.DataFrame, outlier: pd.Series, n_cities: int = 8, repeat
     return {"repeats": rows, "mean_MAPE_%": float(np.mean([r["MAPE_%"] for r in rows]))}
 
 
-def to_markdown(results: dict, holdout: dict, outlier_summary: dict) -> str:
+def excluded_feature_check(df: pd.DataFrame, outlier: pd.Series) -> dict:
+    """Why quote_signal is left out: monthly correlation with log(distance), and
+    walk-forward tests with and without it. August is the only training month
+    where the correlation is ~0, as it is in Nov-Dec, so it is the closest proxy."""
+    raw = pd.concat([pd.read_csv(DATA / "train_test.csv"), pd.read_csv(DATA / "validation.csv")])
+    corr = {m: float(g[EXCLUDED_FEATURE].corr(np.log(g["distance"]))) for m, g in raw.groupby(raw["date"].str[:7])}
+
+    month = df["date"].dt.month
+    windows = [(end, end + 1, min(end + 2, 10)) for end in range(3, 10)] + [(7, 8, 8)]
+    tests = []
+    for end, lo, hi in windows:
+        fit, test = df[(month <= end) & ~outlier], df[month.between(lo, hi) & ~outlier]
+        row = {"train_through_month": end, "test_months": [lo, hi]}
+        for key, features in (("with", WITH_EXCLUDED), ("without", FEATURES)):
+            model = make_gbm(features).fit(fit[features], np.log(fit["posted_rate"]))
+            m = metrics(test["posted_rate"], np.exp(model.predict(test[features])))
+            row[key] = {"MAPE_%": m["MAPE_%"], "MAE": m["MAE"]}
+        tests.append(row)
+        print(f"quote_signal, train<= {end}, test {lo}-{hi}: with {row['with']['MAPE_%']:.2f}%  without {row['without']['MAPE_%']:.2f}%")
+    return {"corr_with_log_distance": corr, "walk_forward": tests}
+
+
+def to_markdown(results: dict, holdout: dict, outlier_summary: dict, excluded: dict) -> str:
     lines = ["# Validation results", "", "Metrics on clean labels (corrupted labels excluded from test).", ""]
     lines.append("| Model | Fold | MAE ($) | RMSE ($) | MAPE | R² | Bias |")
     lines.append("|---|---|---|---|---|---|---|")
@@ -110,6 +138,14 @@ def to_markdown(results: dict, holdout: dict, outlier_summary: dict) -> str:
     lines += ["", f"City-holdout (8 unseen cities, 3 repeats) mean MAPE: {holdout['mean_MAPE_%']:.2f}%", ""]
     lines += [f"Label outliers flagged: {outlier_summary['n_flagged']} of {outlier_summary['n_total']} "
               f"({outlier_summary['pct']:.2f}%)"]
+    lines += ["", "## Why quote_signal is excluded", "", "Correlation of quote_signal with log(distance), by month:", ""]
+    corr = excluded["corr_with_log_distance"]
+    lines += ["| " + " | ".join(corr) + " |", "|" + "---|" * len(corr), "| " + " | ".join(f"{c:+.2f}" for c in corr.values()) + " |"]
+    lines += ["", "Walk-forward MAPE with and without it:", "", "| Train through month | Test months | With | Without |", "|---|---|---|---|"]
+    for t in excluded["walk_forward"]:
+        lo, hi = t["test_months"]
+        months = str(lo) if lo == hi else f"{lo}-{hi}"
+        lines.append(f"| {t['train_through_month']} | {months} | {t['with']['MAPE_%']:.2f}% | {t['without']['MAPE_%']:.2f}% |")
     return "\n".join(lines) + "\n"
 
 
@@ -122,9 +158,10 @@ def main() -> None:
 
     results = evaluate(df, outlier)
     holdout = city_holdout(df, outlier)
-    payload = {"label_outliers": summary, "backtests": results, "city_holdout": holdout}
+    excluded = excluded_feature_check(df, outlier)
+    payload = {"label_outliers": summary, "backtests": results, "city_holdout": holdout, "excluded_feature": excluded}
     (REPORTS / "validation_metrics.json").write_text(json.dumps(payload, indent=2))
-    (REPORTS / "validation_metrics.md").write_text(to_markdown(results, holdout, summary))
+    (REPORTS / "validation_metrics.md").write_text(to_markdown(results, holdout, summary, excluded))
     print(f"wrote {REPORTS / 'validation_metrics.md'}")
 
 

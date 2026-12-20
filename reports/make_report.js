@@ -56,6 +56,7 @@ const order = [
   ["Ridge on log-rate (baseline)", "Ridge (log-rate), all features"],
   ["GBM, no calendar features", "GBM, no calendar features"],
   ["GBM + calendar, unconstrained", "GBM + calendar, unconstrained"],
+  ["Final model plus quote_signal", "GBM + calendar, additive, with quote_signal"],
   ["GBM + calendar, additive (final)", "GBM + calendar, additive (chosen)"],
 ];
 const foldKeys = Object.keys(metrics.backtests[order[0][1]]);
@@ -68,7 +69,12 @@ for (const [label, key] of order) {
   }
   resRows.push(row);
 }
-const fin = metrics.backtests[order[3][1]];
+const fin = metrics.backtests[order[4][1]];
+const ex = metrics.excluded_feature;
+const corrMonths = Object.keys(ex.corr_with_log_distance);
+const MON = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const aug = ex.walk_forward.find((t) => t.test_months[0] === 8 && t.test_months[1] === 8);
+const pct = (x) => x["MAPE_%"].toFixed(2) + "%";
 const finAll = foldKeys.map((f) => fin[f].all_labels["MAPE_%"].toFixed(2) + "%");
 
 const children = [
@@ -76,17 +82,20 @@ const children = [
   new Paragraph({ spacing: { after: 240 }, children: [new TextRun({ text: "Machine Learning Engineer assessment: validation, data split and December chart", color: "455A60" })] }),
 
   h1("Summary"),
-  p("The final model is a gradient-boosted tree ensemble (scikit-learn HistGradientBoostingRegressor) trained on log(posted_rate). It takes load features (distance, equipment, weight, coordinates), market features (market_index, quote_signal) and two calendar features. Interaction constraints keep the calendar features additive. I tested it with forward-chaining backtests built to match the real task: train on data up to the first month of a quarter, then predict the next two months. On clean labels it scored ",
+  p("The final model is a gradient-boosted tree ensemble (scikit-learn HistGradientBoostingRegressor) trained on log(posted_rate). It takes load features (distance, equipment, weight, coordinates), the daily market_index and two calendar features. I left out quote_signal because its relationship with distance is unstable over time. Interaction constraints keep the calendar features additive. I tested it with forward-chaining backtests built to match the real task: train on data up to the first month of a quarter, then predict the next two months. On clean labels it scored ",
     b(`${fin[foldKeys[0]].clean_labels["MAPE_%"].toFixed(2)}% and ${fin[foldKeys[1]].clean_labels["MAPE_%"].toFixed(2)}% MAPE`),
-    " (MAE about $46), with bias under 1%. It beat a Ridge baseline and an unconstrained GBM on both folds."),
+    " (MAE $42 and $36), with bias under 1%. It beat a Ridge baseline and an unconstrained GBM on both folds."),
 
   h1("Data exploration: key findings"),
   bullet(b("Time split is given by the data. "), "train_test.csv covers 1 Jan–31 Oct 2025 (48,000 loads). validation.csv covers 1 Nov–31 Dec 2025 (12,000 loads). The final predictions are therefore a forecast 1–2 months ahead."),
   bullet(b("Rates are close to log-linear. "), "Even a linear model on log(rate) explains R² ≈ 0.996. Distance dominates (elasticity ≈ 0.87, so rate per mile falls with distance). Reefer costs about 12% more than Dry Van and Flatbed about 8% more. market_index and weight add smaller effects."),
   bullet(b("market_index is a daily market level, not a per-load value. "), "Its standard deviation within a single day is 0.025, compared with 0.17 overall, and it moves in a strong seasonal wave (peak in May–June)."),
   bullet(b("There is a calendar effect the features do not explain. "), "After controlling for load and market features, rates rise about 1–2% from one quarter to the next, plus a ramp of about 3% over the last ~3 weeks of each quarter that resets on the 1st (Figure 1). Day of week has no effect. December is the end of Q4, so the model should expect the same ramp there."),
+  bullet(b("quote_signal is unstable, so I do not use it. "), "Its correlation with log(distance) flips between about −0.8 and +0.8 from month to month in training, and is about 0 in November and December (table below). A model that uses it learns a link that does not hold in the months being predicted."),
   bullet(b("Unseen cities. "), "8 cities in validation.csv (Chicago, Charlotte, Laredo, San Diego and others) never appear in training. They touch 1,447 validation loads (12%). For that reason the model uses coordinates, not city identity."),
-  img("reports/figures/calendar_residual.png", 6.0, 1200, 540),
+  table(corrMonths.map(() => 780), [corrMonths.map((m) => MON[+m.slice(5) - 1]), corrMonths.map((m) => { const v = ex.corr_with_log_distance[m]; return (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(2); })]),
+  caption("Correlation of quote_signal with log(distance), by month. November and December are the months to predict."),
+  img("reports/figures/calendar_residual.png", 5.0, 1200, 540),
   caption("Figure 1. Daily mean residual of a model with no calendar features: a quarterly sawtooth on a rising level."),
 
   h1("Data-quality issues and handling"),
@@ -98,7 +107,7 @@ const children = [
     ["Missing market_index", "374 / 249", "Filled with the same-day mean (a near-exact imputation, given the within-day std of 0.025)."],
     ["Weight capped at 47,500 lb", "1,191 / 297", "Plausible legal cap; kept as is."],
     ["Coordinates jittered / road-vs-crow distance", "all rows", "Distance is consistent within each lane, so I trust it. Coordinates are used only as location features, plus haversine and circuity."],
-    ["December chart rows lack market_index, quote_signal, coordinates", "31 rows", "Coordinates come from a city lookup. Market features come from the same-day means in validation.csv (inputs only, no labels)."],
+    ["December chart rows lack market_index and coordinates", "31 rows", "Coordinates come from a city lookup. market_index comes from the same-day mean in validation.csv (inputs only, no labels)."],
   ]),
   img("reports/figures/label_outliers.png", 5.2, 1050, 540),
   caption("Figure 2. Out-of-fold log residuals. Corrupted labels sit well outside ±0.4, with almost nothing near the threshold."),
@@ -110,17 +119,20 @@ const children = [
   p("This matches the final setup (train Jan–Oct → predict Nov–Dec) exactly: same horizon, same position in the quarter, and the same need to extrapolate the quarter-end ramp. Label outliers are removed from training. Metrics are reported on clean test labels, and also on all labels in the JSON file. As a second check, I held out 8 randomly chosen cities completely (3 repeats) and tested on loads touching them, which mirrors the 8 unseen validation cities. Mean MAPE was ",
     b(`${metrics.city_holdout["mean_MAPE_%"].toFixed(2)}%`), ", so the model generalises from coordinates rather than memorising cities."),
   h2("Results (clean test labels)"),
-  table([2960, 1070, 1070, 1070, 1070, 1070, 1070], resRows, 4, true),
+  table([2960, 1070, 1070, 1070, 1070, 1070, 1070], resRows, 5, true),
   p({ text: `Including the corrupted test labels, the final model's MAPE is ${finAll[0]} (A) and ${finAll[1]} (B). That rise comes from the label noise, not from the model.`, size: 18, color: "455A60" }),
+
+  h2("Testing the quote_signal decision"),
+  p("August is the only training month where quote_signal is uncorrelated with distance, as it is in November and December, so it is the closest stand-in for the real task. Trained on January–July and tested on August, MAPE is ", b(`${pct(aug.with)} with quote_signal and ${pct(aug.without)} without it`), ". Across seven walk-forward windows, dropping it helped in five. In the two windows that test on October, where the correlation is strong, it cost 0.1–0.2 points. The city holdout also scores slightly worse without it (1.74% vs 1.54%), as expected: that test mixes months, so the unstable link still holds there. I gave more weight to the time-based evidence because the real task is a forecast."),
 
   h1("Model choice"),
   bullet(b("Log target: "), "rate errors are multiplicative, and the log makes the distance effect and the equipment and market multipliers additive."),
   bullet(b("Gradient boosting: "), "captures the non-linear distance curve, regional effects (rates are higher in the South/Plains and lower in the Northeast/Great Lakes) and market-index curvature. It does this without manual feature crosses and handles missing values natively."),
-  bullet(b("Additive calendar terms (interaction constraints): "), "three groups that may not interact with each other: load+market features, quarter level, and days to quarter end. Training data for Q4 covers only October. An unconstrained tree can split on “Q4” first and then never see a late-quarter day under that branch, which wipes out the ramp. The backtests show this happening: unconstrained calendar features did worse than having none. The additive form learns the ramp from Q1–Q3 and applies it to December."),
+  bullet(b("Additive calendar terms (interaction constraints): "), "three groups that may not interact with each other: load+market features, quarter level, and days to quarter end. Training data for Q4 covers only October. An unconstrained tree can split on “Q4” first and then never see a late-quarter day under that branch, which wipes out the ramp. In the backtests, the additive form beat the unconstrained one on both folds (clearly on A, narrowly on B). It learns the ramp from Q1–Q3 and applies it to December."),
   bullet(b("Final fit: "), "all of Jan–Oct minus the 677 flagged rows. Settings: 1,500 trees, learning rate 0.05, 31 leaves, min 40 samples per leaf, L2 regularisation 1.0."),
 
   h1("Fixed December prediction chart"),
-  p("Inputs fixed: Lexington → Fort Wayne, 360 miles, Dry Van, 32,000 lb. Only the date changes. Predictions range from $823 to $870 (mean $845). The 21 historical Lexington → Fort Wayne Dry Van loads have a median of $808. The upward drift is the Q4 level plus the quarter-end ramp. The roughly weekly wiggle comes from the daily December market_index level."),
+  p("Inputs fixed: Lexington → Fort Wayne, 360 miles, Dry Van, 32,000 lb. Only the date changes. Predictions range from $830 to $888 (mean $856). The 21 historical Lexington → Fort Wayne Dry Van loads have a median of $808. From 1 to 31 December the prediction rises 7.0%: about 4.4% from the quarter-end ramp and 2.5% from a higher market_index. The roughly weekly wiggle comes from the daily December market_index level."),
   img("scorer_results/candidate_december.png", 6.5, 1922, 626),
   caption("Figure 3. Produced by the provided score.py."),
 

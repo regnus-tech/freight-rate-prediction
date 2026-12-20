@@ -32,16 +32,15 @@ def predict_rate(model, frame: pd.DataFrame) -> np.ndarray:
 
 
 def december_frame(raw: pd.DataFrame, coords: pd.DataFrame, daily: pd.DataFrame) -> pd.DataFrame:
-    """The chart rows carry no coordinates, market_index or quote_signal.
-    Coordinates come from the city lookup; the market features come from the
-    same-day averages of validation.csv (inputs only, no labels), so the chart
+    """The chart rows carry no coordinates or market_index.
+    Coordinates come from the city lookup; market_index comes from the
+    same-day average of validation.csv (inputs only, no labels), so the chart
     reflects the market each December day rather than a single frozen value."""
     df = raw.copy()
     for side in ("pickup", "delivery"):
         df[f"{side}_lat"] = df[side].map(coords["lat"])
         df[f"{side}_lon"] = df[side].map(coords["lon"])
     df["market_index"] = np.nan
-    df["quote_signal"] = np.nan
     return add_features(clean(df, daily))
 
 

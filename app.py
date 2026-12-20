@@ -104,7 +104,7 @@ def predict(frame: pd.DataFrame) -> np.ndarray:
     return np.exp(model.predict(feats[FEATURES]))
 
 
-def load_rows(pickup, delivery, distance, equipment, weight, dates, mi=None, qs=None) -> pd.DataFrame:
+def load_rows(pickup, delivery, distance, equipment, weight, dates, mi=None) -> pd.DataFrame:
     n = len(dates)
     return pd.DataFrame({
         "pickup": [pickup] * n, "delivery": [delivery] * n,
@@ -112,7 +112,7 @@ def load_rows(pickup, delivery, distance, equipment, weight, dates, mi=None, qs=
         "delivery_lat": coords.loc[delivery, "lat"], "delivery_lon": coords.loc[delivery, "lon"],
         "distance": float(distance), "equipment": equipment, "weight": float(weight),
         "date": pd.to_datetime(dates),
-        "market_index": np.nan if mi is None else mi, "quote_signal": np.nan if qs is None else qs,
+        "market_index": np.nan if mi is None else mi,
     })
 
 
@@ -231,6 +231,20 @@ with tab_val:
     st.caption(f"City holdout (8 random cities fully removed from training, 3 repeats): mean MAPE {ch['mean_MAPE_%']:.2f}% — "
                "the model generalises from coordinates, which matters because 8 validation cities are unseen.")
 
+    ex = art["metrics"]["excluded_feature"]
+    corr = pd.Series(ex["corr_with_log_distance"])
+    aug = next(t for t in ex["walk_forward"] if t["test_months"] == [8, 8])
+    fig = go.Figure(go.Bar(x=pd.to_datetime(corr.index).strftime("%b"), y=corr.values, width=0.6,
+                           marker_color=[EQUIP_COLORS["Reefer"] if m >= "2025-11" else PRIMARY for m in corr.index],
+                           text=[f"{v:+.2f}" for v in corr.values], textposition="outside",
+                           hovertemplate="%{x}: %{y:+.2f}<extra></extra>"))
+    fig.update_yaxes(range=[-1.1, 1.1])
+    fig.update_layout(title="Why quote_signal is excluded: its correlation with distance flips by month (orange = months to predict)",
+                      yaxis_title="Correlation")
+    st.plotly_chart(style(fig, 320, legend=False), width="stretch")
+    st.caption(f"August is the only training month that looks like Nov–Dec. Tested there (trained on Jan–Jul), MAPE is "
+               f"{aug['with']['MAPE_%']:.2f}% with quote_signal and {aug['without']['MAPE_%']:.2f}% without it.")
+
     fold = st.radio("Fold", ["A", "B"], horizontal=True, format_func=lambda f: {"A": "A: May–Jun", "B": "B: Aug–Sep"}[f])
     b = art["backtest"].query("fold == @fold").merge(
         train[["load_id", "date", "posted_rate", "equipment", "distance"]], on="load_id")
@@ -298,20 +312,18 @@ with tab_pred:
     with c3:
         day = pd.Timestamp(when)
         mi_default = float(daily.market_index.get(day, daily.market_index.median()))
-        qs_default = float(daily.quote_signal.get(day, daily.quote_signal.median()))
-        override = st.toggle("Override market features", help="By default: that day's mean across all loads")
+        override = st.toggle("Override market_index", help="By default: that day's mean across all loads")
         mi = st.slider("market_index", 0.6, 1.5, round(mi_default, 3), 0.005, disabled=not override)
-        qs = st.slider("quote_signal", 0.7, 3.6, round(qs_default, 3), 0.01, disabled=not override)
         if not override:
-            mi, qs = mi_default, qs_default
-        rate = float(predict(load_rows(pickup, delivery, distance, equipment, weight, [day], mi, qs))[0])
+            mi = mi_default
+        rate = float(predict(load_rows(pickup, delivery, distance, equipment, weight, [day], mi))[0])
         m1, m2 = st.columns(2)
         m1.metric("Predicted rate", f"${rate:,.2f}")
         m2.metric("Rate per mile", f"${rate / distance:.2f}")
         if pickup in unseen_cities or delivery in unseen_cities:
             st.info("This lane involves a city never seen in training — the model relies on its coordinates.")
 
-    # Same load across the year, with market features at each day's level.
+    # Same load across the year, with market_index at each day's level.
     days = pd.date_range("2025-01-01", "2025-12-31")
     curve = predict(load_rows(pickup, delivery, distance, equipment, weight, days))
     hist = train_raw[(train_raw.pickup == pickup) & (train_raw.delivery == delivery)].copy()

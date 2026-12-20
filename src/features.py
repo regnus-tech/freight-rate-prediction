@@ -15,7 +15,6 @@ LOAD_FEATURES = [
     "equipment_code",
     "weight",
     "market_index",
-    "quote_signal",
     "pickup_lat",
     "pickup_lon",
     "delivery_lat",
@@ -28,6 +27,11 @@ QUARTER_LEVEL_FEATURES = ["quarter_index"]
 QUARTER_RAMP_FEATURES = ["days_to_quarter_end"]
 FEATURES = LOAD_FEATURES + QUARTER_LEVEL_FEATURES + QUARTER_RAMP_FEATURES
 CATEGORICAL = ["equipment_code"]
+
+# Deliberately unused. Its correlation with distance flips between about -0.8 and
+# +0.8 from month to month in training and is ~0 in Nov-Dec, so a model that uses
+# it learns a relationship that does not exist where we predict. See validate.py.
+EXCLUDED_FEATURE = "quote_signal"
 
 
 def haversine(lat1, lon1, lat2, lon2):
@@ -55,15 +59,15 @@ def city_coordinates(*frames: pd.DataFrame) -> pd.DataFrame:
 
 
 def daily_market_context(*frames: pd.DataFrame) -> pd.DataFrame:
-    """Per-date mean market_index and quote_signal.
+    """Per-date mean market_index.
 
     market_index is a daily market level (within-day std 0.025 vs 0.17 overall),
     so the same-day mean is a near-exact imputation for missing values and a
     sound way to supply it for the December chart rows, which lack it.
     """
-    data = pd.concat([f[["date", "market_index", "quote_signal"]] for f in frames])
+    data = pd.concat([f[["date", "market_index"]] for f in frames])
     data["date"] = pd.to_datetime(data["date"])
-    return data.groupby("date")[["market_index", "quote_signal"]].mean()
+    return data.groupby("date")[["market_index"]].mean()
 
 
 def clean(frame: pd.DataFrame, daily: pd.DataFrame) -> pd.DataFrame:
@@ -79,10 +83,6 @@ def clean(frame: pd.DataFrame, daily: pd.DataFrame) -> pd.DataFrame:
     day_mi = df["date"].map(daily["market_index"])
     df["market_index"] = df["market_index"].fillna(day_mi)
     df["market_index"] = df["market_index"].fillna(daily["market_index"].median())
-
-    if "quote_signal" in df:
-        day_qs = df["date"].map(daily["quote_signal"])
-        df["quote_signal"] = df["quote_signal"].fillna(day_qs)
     return df
 
 
